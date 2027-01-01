@@ -173,31 +173,23 @@ const getGuildMemberByDiscordId = (discordId: string) => {
     next: {
       revalidate: 86400,
     },
-  })
-    .then((res) => {
-      return res.json().then((body) => {
-        const data: [any, Response] = [body, res];
-        return data;
-      });
-    })
-    .then(([body, res]) => {
-      if (res.ok) {
-        return body;
-      }
+  }).then((res) => {
+    if (res.ok) {
+      return res.json();
+    }
 
-      if (res.status === 404 && "code" in body) {
-        const fakeUser = {
-          user: {
-            id: discordId,
-            discriminator: "0000",
-          },
-        };
-        return fakeUser;
-      } else {
-        return body;
-      }
-    })
-    .catch(errorHandler);
+    // Member has left the guild
+    if (res.status === 404) {
+      return {
+        user: {
+          id: discordId,
+          discriminator: "0000",
+        },
+      };
+    }
+
+    return errorHandler(res);
+  });
 };
 
 export class GuildMemberManager {
@@ -234,26 +226,37 @@ export class GuildMemberManager {
     if (this.members[discordId]) {
       return Promise.resolve(this.members[discordId]);
     } else {
-      return getGuildMemberByDiscordId(discordId).then((member) => {
-        this.members[discordId] = {
-          name: member.nick || member.user?.username || "Unknown User",
-          avatarUrl: buildAvatarUrl(
-            member.user.id,
-            member.avatar,
-            member.user.avatar,
-            Number(member.user.discriminator),
-          ),
-          discordId: member.user.id,
-        };
-        return this.members[discordId];
-      });
+      return getGuildMemberByDiscordId(discordId)
+        .then((member) => {
+          this.members[discordId] = {
+            name: member.nick || member.user?.username || "Unknown User",
+            avatarUrl: buildAvatarUrl(
+              member.user.id,
+              member.avatar,
+              member.user.avatar,
+              Number(member.user.discriminator),
+            ),
+            discordId: member.user.id,
+          };
+          return this.members[discordId];
+        })
+        .catch((err) => {
+          // One failed lookup (e.g. a rate limit) shouldn't take down the page
+          console.error(`Failed to fetch Discord member ${discordId}:`, err);
+          return {
+            name: "Unknown User",
+            avatarUrl: buildAvatarUrl(discordId, null, null, 0),
+            discordId,
+          };
+        });
     }
   };
 
   public buildUserLookup = (
     discordIds: string[],
   ): Promise<Record<string, ShortDiscordGuildMember>> => {
-    const usersPromises = discordIds.map((discordId) =>
+    // Dedupe so users on several leaderboards are only requested once
+    const usersPromises = Array.from(new Set(discordIds)).map((discordId) =>
       this.getMemberByDiscordId(discordId),
     );
     const userLookup: Record<string, ShortDiscordGuildMember> = {};
